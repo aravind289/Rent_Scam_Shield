@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "./supabase";
 import { SAMPLES } from "./samples";
 import type { Analysis, Report, Verdict } from "./types";
@@ -9,12 +9,79 @@ const VERDICT_LABEL: Record<Verdict, string> = {
   no_flags: "No red flags found",
 };
 
+// Short tags for the live feed (ids come from supabase/functions/_shared/analyze.ts)
+const SIGNAL_TAG: Record<string, string> = {
+  risky_payment: "Zelle / gift cards",
+  out_of_town: "Landlord away",
+  no_viewing: "No viewing",
+  pressure: "Pressure",
+  price_outlier: "Way under market",
+  price_low: "Under market",
+  address_conflict: "Cloned listing",
+  known_match: "Matches known",
+  no_address: "No address",
+  free_email_agency: "Free email",
+};
+
+const MAX_POINTS = 40;
+
+function timeAgo(iso: string) {
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+function ShieldIcon({ size = 28 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3z" fill="currentColor" />
+      <path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="var(--hero)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+// Ring that fills to the score and counts up
+function ScoreGauge({ score }: { score: number }) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return setShown(score);
+    let raf = 0;
+    const start = performance.now();
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - start) / 900);
+      setShown(Math.round(score * (1 - Math.pow(1 - p, 3))));
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [score]);
+
+  const r = 42;
+  const c = 2 * Math.PI * r;
+  return (
+    <div className="gauge" role="img" aria-label={`Risk score ${score} out of 100`}>
+      <svg viewBox="0 0 100 100">
+        <circle cx="50" cy="50" r={r} className="track" />
+        <circle cx="50" cy="50" r={r} className="fill" strokeDasharray={c} strokeDashoffset={c * (1 - shown / 100)} />
+      </svg>
+      <div className="gauge-num">
+        <span>{shown}</span>
+        <small>/ 100</small>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [text, setText] = useState("");
   const [result, setResult] = useState<Analysis | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feed, setFeed] = useState<Report[]>([]);
+  const [, setNow] = useState(0);
+  const resultRef = useRef<HTMLElement>(null);
 
   // Live feed of anonymous checks (Supabase Realtime)
   useEffect(() => {
@@ -32,10 +99,17 @@ export default function App() {
         setFeed((f) => [payload.new as Report, ...f].slice(0, 8)),
       )
       .subscribe();
+    // Re-render so the "x minutes ago" labels stay fresh
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       supabase!.removeChannel(channel);
+      clearInterval(timer);
     };
   }, []);
+
+  useEffect(() => {
+    if (result) resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [result]);
 
   async function check() {
     if (!supabase) return;
@@ -49,87 +123,163 @@ export default function App() {
   }
 
   return (
-    <main>
-      <h1>Rent Scam Shield</h1>
-      <p className="sub">Paste a rental listing or the landlord's messages. See the evidence before you send a dollar.</p>
-
-      {!supabase && (
-        <p className="notice">
-          Supabase isn't configured. Copy <code>web/.env.example</code> to <code>web/.env</code> and fill in your project URL and
-          anon key.
-        </p>
-      )}
-
-      <div className="samples">
-        {SAMPLES.map((s) => (
-          <button key={s.label} className="chip" onClick={() => setText(s.text)}>
-            {s.label}
-          </button>
-        ))}
-      </div>
-
-      <textarea
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder="Paste the listing text here..."
-        rows={8}
-      />
-      <button className="primary" onClick={check} disabled={loading || !supabase || text.trim().length < 20}>
-        {loading ? "Checking..." : "Check this listing"}
-      </button>
-      {error && <p className="notice error">{error}</p>}
-
-      {result && (
-        <section className={`card ${result.verdict}`}>
-          <div className="head">
-            <div className="score">{result.score}</div>
+    <>
+      <header className="hero">
+        <div className="wrap">
+          <div className="brand">
+            <ShieldIcon />
+            <span>Rent Scam Shield</span>
+          </div>
+          <h1>
+            Is that apartment <em>real</em>?
+          </h1>
+          <p className="sub">
+            Paste a rental listing or the landlord's messages. Get a risk score and the evidence behind it before you send a
+            dollar.
+          </p>
+          <dl className="stats">
             <div>
-              <div className="verdict">{VERDICT_LABEL[result.verdict]}</div>
-              <div className="meta">
-                {[result.extracted.address, result.extracted.price && `$${result.extracted.price}`, result.extracted.neighborhood]
-                  .filter(Boolean)
-                  .join(" · ") || "Couldn't read address or price"}
+              <dt>~65,000</dt>
+              <dd>rental scam reports to the FTC since 2020</dd>
+            </div>
+            <div>
+              <dt>$65M</dt>
+              <dd>lost by renters over the same period</dd>
+            </div>
+            <div>
+              <dt>~1 in 2</dt>
+              <dd>recent reports started with a Facebook ad</dd>
+            </div>
+          </dl>
+        </div>
+      </header>
+
+      <main className="wrap">
+        <section className="checker">
+          {!supabase && (
+            <p className="notice">
+              Supabase isn't configured. Copy <code>web/.env.example</code> to <code>web/.env</code> and fill in your project
+              URL and anon key.
+            </p>
+          )}
+
+          <div className="samples">
+            <span className="samples-label">Try one:</span>
+            {SAMPLES.map((s) => (
+              <button key={s.label} className="chip" onClick={() => setText(s.text)}>
+                <span className={`dot ${s.hint}`} />
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Paste the listing text here..."
+            rows={7}
+          />
+          <button className="primary" onClick={check} disabled={loading || !supabase || text.trim().length < 20}>
+            {loading ? <span className="spinner" aria-label="Checking" /> : "Check this listing"}
+          </button>
+          {error && <p className="notice error">{error}</p>}
+        </section>
+
+        {result && (
+          <section ref={resultRef} className={`card ${result.verdict}`}>
+            <div className="head">
+              <ScoreGauge score={result.score} />
+              <div>
+                <div className="verdict">{VERDICT_LABEL[result.verdict]}</div>
+                <div className="meta">
+                  {[result.extracted.address, result.extracted.price && `$${result.extracted.price}/mo`, result.extracted.neighborhood]
+                    .filter(Boolean)
+                    .join(" · ") || "Couldn't read address or price"}
+                </div>
               </div>
             </div>
-          </div>
-          {result.signals.length > 0 && (
-            <ul className="signals">
-              {result.signals.map((s) => (
-                <li key={s.id}>
-                  <strong>
-                    <span className={s.points < 0 ? "pts good" : "pts"}>{s.points > 0 ? `+${s.points}` : s.points}</span> {s.label}
-                  </strong>
-                  <span>{s.detail}</span>
+            {result.signals.length > 0 && (
+              <ul className="signals">
+                {result.signals.map((s, i) => (
+                  <li key={s.id} style={{ animationDelay: `${i * 70}ms` }}>
+                    <div className="sig-top">
+                      <strong>{s.label}</strong>
+                      <span className={s.points < 0 ? "pts good" : "pts"}>{s.points > 0 ? `+${s.points}` : s.points}</span>
+                    </div>
+                    <div className={s.points < 0 ? "bar good" : "bar"}>
+                      <span style={{ width: `${(Math.abs(s.points) / MAX_POINTS) * 100}%` }} />
+                    </div>
+                    <span className="detail">{s.detail}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <h3>What to do next</h3>
+            <ul className="steps">
+              {result.next_steps.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <section className="how">
+          <h2>How it checks</h2>
+          <ol>
+            <li>
+              <strong>Reads the listing</strong>
+              <span>Pulls out the address, rent, bedrooms, emails and phone numbers.</span>
+            </li>
+            <li>
+              <strong>Looks for the scam script</strong>
+              <span>Zelle or gift-card deposits, an "away" landlord, no viewings, pressure to pay now.</span>
+            </li>
+            <li>
+              <strong>Cross-checks the facts</strong>
+              <span>Rent vs. the neighborhood median, and whether the address is already listed with someone else.</span>
+            </li>
+          </ol>
+        </section>
+
+        {feed.length > 0 && (
+          <section className="feed">
+            <h2>
+              <span className="live" /> Checked by New Yorkers
+            </h2>
+            <ul>
+              {feed.map((r) => (
+                <li key={r.id}>
+                  <span className={`score-pill ${r.verdict}`}>{r.score}</span>
+                  <div className="feed-body">
+                    <div>
+                      <strong>{r.neighborhood ?? "Unknown area"}</strong> · {VERDICT_LABEL[r.verdict]}
+                    </div>
+                    {r.signal_ids?.length > 0 && (
+                      <div className="tags">
+                        {r.signal_ids.map((id) => (
+                          <span key={id} className="tag">
+                            {SIGNAL_TAG[id] ?? id}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <time dateTime={r.created_at}>{timeAgo(r.created_at)}</time>
                 </li>
               ))}
             </ul>
-          )}
-          <h3>What to do next</h3>
-          <ul>
-            {result.next_steps.map((n) => (
-              <li key={n}>{n}</li>
-            ))}
-          </ul>
-        </section>
-      )}
+            <p className="privacy">Only the neighborhood, score and flags are shared. Never the listing text or contact details.</p>
+          </section>
+        )}
 
-      {feed.length > 0 && (
-        <section className="feed">
-          <h3>Checked by New Yorkers (live)</h3>
-          <ul>
-            {feed.map((r) => (
-              <li key={r.id}>
-                <span className={`dot ${r.verdict}`} />
-                {r.neighborhood ?? "Unknown area"} · {VERDICT_LABEL[r.verdict]} ({r.score})
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      <footer>
-        A risk score is evidence, not proof. Never rely on it alone. Demo uses fictional data. Report scams at ReportFraud.ftc.gov.
-      </footer>
-    </main>
+        <footer>
+          A risk score is evidence, not proof. Never rely on it alone. Demo uses fictional data. Report scams at{" "}
+          <a href="https://reportfraud.ftc.gov" target="_blank" rel="noreferrer">
+            ReportFraud.ftc.gov
+          </a>
+          .
+        </footer>
+      </main>
+    </>
   );
 }

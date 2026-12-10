@@ -9,6 +9,8 @@ export interface Signal {
   label: string;
   points: number; // negative = reassuring
   detail: string;
+  quote?: string; // the sentence in the listing that triggered it
+  highlight?: string; // the exact words inside the quote that matched
 }
 
 export interface Extracted {
@@ -63,12 +65,20 @@ export interface Context {
 
 export type ContactKind = "email" | "phone" | "facebook";
 
+// Plain-English recap of what was scanned, so the score isn't a black box
+export interface Review {
+  summary: string;
+  found: { label: string; value: string }[];
+  missing: string[]; // checks we couldn't run, and why
+}
+
 export interface Analysis {
   extracted: Extracted;
   score: number; // 0-100, higher = riskier
   verdict: Verdict;
   signals: Signal[];
   next_steps: string[];
+  review: Review;
 }
 
 const ABBR: Record<string, string> = {
@@ -99,10 +109,10 @@ export function normalizeContact(kind: ContactKind, value: string): string | nul
 
 const FB_RESERVED = new Set(["marketplace", "groups", "share", "profile.php", "events", "pages", "watch", "login"]);
 const NAME = "([A-Z][a-z]+(?:\\s+[A-Z]\\.?)?\\s+[A-Z][a-zA-Z'-]+)";
+// Explicit cues only: a looser "- First Last" signature pattern matched bullet lists like "- Large Bedrooms"
 const NAME_PATTERNS = [
-  new RegExp(`(?:my name is|this is|I am|I'm)\\s+${NAME}`),
+  new RegExp(`(?:[Mm]y name is|I am|I'm)\\s+${NAME}`),
   new RegExp(`(?:[Aa]gent|[Bb]roker|[Rr]ealtor|[Ss]alesperson)[:,]?\\s+${NAME}`),
-  new RegExp(`^\\s*[-–—]\\s*${NAME}`, "m"),
 ];
 
 // ---------- extraction (regex heuristics; swap for an LLM call later) ----------
@@ -167,26 +177,30 @@ const FREE_EMAIL = /@(gmail|yahoo|outlook|hotmail|aol|icloud|proton|protonmail)\
 export function analyze(text: string, ctx: Context): Analysis {
   const ex = extract(text, ctx.medians);
   const signals: Signal[] = [];
-  const add = (id: string, label: string, points: number, detail: string) =>
-    signals.push({ id, label, points, detail });
+  const add = (id: string, label: string, points: number, detail: string, m?: RegExpMatchArray) =>
+    signals.push({ id, label, points, detail, ...(m ? { quote: quoteAt(text, m.index!), highlight: m[0] } : {}) });
 
-  if (/(zelle|wire transfer|wire the|western union|moneygram|gift ?card|crypto|bitcoin|cash ?app|venmo|apple pay)/i.test(text)) {
+  const pay = text.match(/(zelle|wire transfer|wire the|western union|moneygram|gift ?cards?|crypto|bitcoin|cash ?app|venmo|apple pay)/i);
+  if (pay) {
     add(
       "risky_payment", "Asks for hard-to-reverse payment", 25,
-      "Zelle, wire, gift cards, crypto and similar methods are hard to recover. Legitimate landlords don't need them before a viewing.",
+      `Mentions ${pay[1]}. Zelle, wire, gift cards, crypto and similar methods are hard to recover. Legitimate landlords don't need them before a viewing.`,
+      pay,
     );
   }
-  if (/(out of (the )?(town|country|state|city)|overseas|abroad|missionary|deployed|traveling for work)/i.test(text)) {
-    add("out_of_town", "Landlord is 'away'", 20, "A classic excuse for why no one can show the apartment.");
+  const away = text.match(/(out of (the )?(town|country|state|city)|overseas|abroad|missionary|deployed|traveling for work)/i);
+  if (away) {
+    add("out_of_town", "Landlord is 'away'", 20, "A classic excuse for why no one can show the apartment.", away);
   }
-  if (
-    /(can'?t|cannot|unable|won'?t)[^.]{0,40}(show|viewing|tour|meet)/i.test(text) ||
-    /(no (viewing|showing)s?|keys? (will be )?(mailed|shipped|sent))/i.test(text)
-  ) {
-    add("no_viewing", "No in-person viewing", 20, "Refusing to show the unit, or promising to mail keys, is a major red flag.");
+  const noView =
+    text.match(/(can'?t|cannot|unable|won'?t)[^.]{0,40}(show|viewing|tour|meet)/i) ??
+    text.match(/(no (viewing|showing)s?|keys? (will be )?(mailed|shipped|sent))/i);
+  if (noView) {
+    add("no_viewing", "No in-person viewing", 20, "Refusing to show the unit, or promising to mail keys, is a major red flag.", noView);
   }
-  if (/((hold|reserve|secure)[^.]{0,40}(deposit|fee|payment))|first come|act fast|many (applicants|people)|today only|before (someone|it'?s) (else|gone)/i.test(text)) {
-    add("pressure", "Pressure to pay to 'hold' the unit", 10, "Urgency plus an upfront payment is the standard scam script.");
+  const rush = text.match(/((hold|reserve|secure)[^.]{0,40}(deposit|fee|payment))|first come|act fast|many (applicants|people)|today only|before (someone|it'?s) (else|gone)/i);
+  if (rush) {
+    add("pressure", "Pressure to pay to 'hold' the unit", 10, "Urgency plus an upfront payment is the standard scam script.", rush);
   }
 
   // price vs median
@@ -298,5 +312,88 @@ export function analyze(text: string, ctx: Context): Analysis {
             "Still view the unit and sign a lease before paying a deposit.",
           ];
 
-  return { extracted: ex, score, verdict, signals, next_steps };
+  return { extracted: ex, score, verdict, signals, next_steps, review: review(ex, signals, ctx) };
+}
+
+// The sentence (or line) around a match, trimmed for display
+export function quoteAt(text: string, index: number): string {
+  const before = text.slice(0, index);
+  const start = Math.max(before.search(/[^.!?\n]*$/), index - 120);
+  const rest = text.slice(index);
+  const endRel = rest.search(/[.!?\n]/);
+  const end = endRel === -1 ? Math.min(text.length, index + 160) : Math.min(index + endRel + 1, index + 160);
+  const q = text.slice(start, end).replace(/\s+/g, " ").trim();
+  return (start > 0 && start === index - 120 ? "…" : "") + q + (end < text.length && !/[.!?]$/.test(q) ? "…" : "");
+}
+
+// Short phrases for the one-line summary
+const PHRASE: Record<string, string> = {
+  risky_payment: "asks for a hard-to-reverse payment",
+  out_of_town: "the landlord says they're away",
+  no_viewing: "you can't see the apartment in person",
+  pressure: "pressures you to pay quickly",
+  price_outlier: "the rent is far below market",
+  price_low: "the rent is well below market",
+  address_conflict: "the address is already listed by someone else",
+  no_address: "there's no street address",
+  free_email_agency: "an 'agency' uses a free email address",
+  license_missing: "the 'agent' has no NY license",
+  license_mismatch: "the license number belongs to someone else",
+  license_unknown: "the license number doesn't exist",
+  community_reported: "other renters reported these contacts",
+  fb_new_profile: "the Facebook profile is brand new",
+  fb_bad_ratings: "the poster has bad seller ratings",
+  fb_no_ratings: "the poster has no seller ratings",
+};
+
+const listJoin = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+export function review(ex: Extracted, signals: Signal[], ctx: Context): Review {
+  const found: Review["found"] = [];
+  if (ex.address) found.push({ label: "Address", value: ex.address });
+  if (ex.price) found.push({ label: "Rent", value: `$${ex.price.toLocaleString("en-US")}/mo` });
+  if (ex.bedrooms !== null) found.push({ label: "Size", value: ex.bedrooms === 0 ? "Studio" : `${ex.bedrooms} bedroom` });
+  if (ex.neighborhood) found.push({ label: "Area", value: ex.neighborhood });
+  const contacts = [
+    ex.phones.length && `${ex.phones.length} phone`,
+    ex.emails.length && `${ex.emails.length} email`,
+    ex.facebook.length && "Facebook profile",
+  ].filter(Boolean) as string[];
+  if (contacts.length) found.push({ label: "Contact", value: contacts.join(", ") });
+  if (ex.agent_name || ex.license_number) {
+    found.push({ label: "Agent", value: [ex.agent_name, ex.license_number && `license #${ex.license_number}`].filter(Boolean).join(", ") });
+  }
+
+  const missing: string[] = [];
+  if (!ex.address) missing.push("No street address, so we couldn't check whether the listing was copied from a real one.");
+  if (!ex.price) missing.push("No rent amount, so we couldn't compare it with the neighborhood.");
+  else if (!ex.neighborhood || ex.bedrooms === null || !ctx.medians.some((m) => m.neighborhood === ex.neighborhood && m.bedrooms === ex.bedrooms)) {
+    missing.push("We don't have rent data for this area and size yet, so the price wasn't compared.");
+  }
+  if (contacts.length === 0) missing.push("No phone, email or Facebook link, so we couldn't check community reports.");
+  if (ex.claims_agent && !ex.agent_name && !ex.license_number) {
+    missing.push("Mentions an agent but gives no name or license number to look up.");
+  }
+
+  const bad = signals.filter((s) => s.points > 0).sort((a, b) => b.points - a.points);
+  const good = signals.filter((s) => s.points < 0);
+  let summary: string;
+  if (bad.length === 0) {
+    summary = good.length
+      ? `No red flags, and some good signs: ${listJoin(good.map((s) => s.label.toLowerCase()))}.`
+      : "We didn't find the usual scam patterns in this listing.";
+  } else {
+    const phrases = bad.slice(0, 3).map((s) => PHRASE[s.id] ?? s.label.toLowerCase());
+    const more = bad.length > 3 ? `, plus ${bad.length - 3} more` : "";
+    summary = `${bad.length} red flag${bad.length > 1 ? "s" : ""}: ${listJoin(phrases)}${more}.`;
+    summary = summary[0].toUpperCase() + summary.slice(1);
+  }
+  return { summary, found, missing };
+}
+
+// True when there's enough listing content to score. A bare link or a one-liner isn't.
+export function hasEnoughInfo(text: string, ex: Extracted): boolean {
+  const prose = text.replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim();
+  const facts = [ex.address, ex.price, ex.emails.length || ex.phones.length || ex.facebook.length || null].filter(Boolean).length;
+  return prose.length >= 120 || (prose.length >= 40 && facts >= 1) || facts >= 2;
 }

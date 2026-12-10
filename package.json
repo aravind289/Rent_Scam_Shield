@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "tsx --test supabase/functions/_shared/analyze.test.ts",
+    "test": "tsx --test supabase/functions/_shared/*.test.ts",
     "analyze": "tsx scripts/analyze-cli.ts"
   },
   "devDependencies": {

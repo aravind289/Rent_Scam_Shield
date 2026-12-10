@@ -15,6 +15,9 @@ web (Vite + React)  ->  Edge Function analyze-listing  ->  scoring engine (pure 
         +---- Realtime <---- reports (anonymous: neighborhood, score, verdict, signal ids)
 ```
 - **Scoring engine** (`supabase/functions/_shared/analyze.ts`): regex extraction, then signals (risky payment, "landlord is away", no viewing, pressure, price vs. median, address already listed with a different contact, free email claiming to be an agency). The score is capped at 0 to 100.
+- **Listing links** (`_shared/page.ts`): paste a link and the function opens the page, reads its schema.org data (address, bedrooms, price) and description, and scores that. Sites that require a login (Facebook) or block automated requests (StreetEasy, Zillow, Apartments.com, RentHop) are reported as such, and the user is asked to paste the text. We don't try to get around those blocks. Only public http(s) hosts are fetched: private, loopback and cloud-metadata addresses are refused, including via redirects and DNS.
+- **No guessing:** a bare link we couldn't open, or a one-liner, returns "Not enough to score" instead of a number.
+- **Explains itself:** every result has a one-line summary, a "What we scanned" panel (sources, facts found, checks we couldn't run), and each red flag quotes the sentence that triggered it with the matching words highlighted.
 - **Checks the person, not just the listing** (useful for Facebook ads with no address):
   - **NY license lookup** (`_shared/license.ts`): if the poster claims to be an agent, their name or license number is checked against the NY Department of State's open data (`data.ny.gov`, dataset `yg7h-zjbf`, no key needed). No license, or a license belonging to someone else, is a red flag.
   - **Community reports** (`report-contact` function): renters can flag a listing's phone, email or Facebook profile. Later checks of the same contact show "reported by N people". One report per contact per IP.

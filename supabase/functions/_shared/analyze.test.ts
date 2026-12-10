@@ -53,8 +53,9 @@ test("extracts agent name, license number and Facebook profile", () => {
   assert.equal(ex2.license_number, "30SM1065111");
   assert.deepEqual(ex2.facebook, ["100087654321"]);
 
-  // Lowercase phrases are not names
+  // Lowercase phrases, bullet lists and "This is ..." are not names
   assert.equal(extract("I'm currently out of the country, agent based in Brooklyn", []).agent_name, null);
+  assert.equal(extract("Apartment features:\n- Large Bedrooms\n- High Ceilings\nThis is Great Value", []).agent_name, null);
 });
 
 test("unlicensed 'agent' on Facebook with no address is high risk", () => {

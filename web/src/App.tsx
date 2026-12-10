@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "./supabase";
 import { SAMPLES } from "./samples";
-import type { Analysis, ContactKind, ProfileAnswers, Report, Verdict } from "./types";
+import type { Analysis, ContactKind, Insufficient, ProfileAnswers, Report, Review, Source, Verdict } from "./types";
 
 const VERDICT_LABEL: Record<Verdict, string> = {
   high_risk: "High risk",
@@ -130,6 +130,63 @@ function ReportContacts({ result }: { result: Analysis }) {
   );
 }
 
+// What we actually read: the pasted text and/or the pages behind any links
+function Scanned({ sources, review }: { sources: Source[]; review: Review }) {
+  return (
+    <div className="scanned">
+      <h3>What we scanned</h3>
+      <ul className="sources">
+        {sources.map((s, i) => (
+          <li key={i} className={s.ok ? "ok" : "fail"}>
+            <span className="src-icon" aria-hidden="true">{s.ok ? "✓" : "✕"}</span>
+            <div>
+              <div className="src-title">
+                {s.kind === "text" ? "Text you pasted" : s.ok ? s.title || s.domain : `Couldn't open ${s.domain}`}
+                {s.ok && s.chars ? <span className="src-meta"> · {s.kind === "link" ? `${s.domain} · ` : ""}{s.chars.toLocaleString()} characters read</span> : null}
+              </div>
+              {s.ok && s.excerpt && <p className="excerpt">“{s.excerpt}”</p>}
+              {!s.ok && s.message && <p className="src-msg">{s.message}</p>}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {review.found.length > 0 && (
+        <dl className="facts">
+          {review.found.map((f) => (
+            <div key={f.label}>
+              <dt>{f.label}</dt>
+              <dd>{f.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {review.missing.length > 0 && (
+        <details className="missing">
+          <summary>{review.missing.length} check{review.missing.length > 1 ? "s" : ""} we couldn't run</summary>
+          <ul>
+            {review.missing.map((m) => (
+              <li key={m}>{m}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+// Quote with the words that triggered the flag marked
+function Quote({ text, highlight }: { text: string; highlight?: string }) {
+  const i = highlight ? text.toLowerCase().indexOf(highlight.toLowerCase()) : -1;
+  if (i < 0) return <blockquote>“{text}”</blockquote>;
+  return (
+    <blockquote>
+      “{text.slice(0, i)}
+      <mark>{text.slice(i, i + highlight!.length)}</mark>
+      {text.slice(i + highlight!.length)}”
+    </blockquote>
+  );
+}
+
 function ShieldIcon({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
@@ -174,6 +231,7 @@ function ScoreGauge({ score }: { score: number }) {
 export default function App() {
   const [text, setText] = useState("");
   const [result, setResult] = useState<Analysis | null>(null);
+  const [thin, setThin] = useState<Insufficient | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feed, setFeed] = useState<Report[]>([]);
@@ -207,18 +265,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (result) resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [result]);
+    if (result || thin) resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [result, thin]);
 
   async function check() {
     if (!supabase) return;
     setLoading(true);
     setError(null);
     setResult(null);
+    setThin(null);
     const body = fbOpen ? { text, profile } : { text };
     const { data, error } = await supabase.functions.invoke("analyze-listing", { body });
     setLoading(false);
     if (error) return setError(error.message);
+    if ((data as Insufficient).insufficient) return setThin(data as Insufficient);
     setResult(data as Analysis);
   }
 
@@ -276,7 +336,7 @@ export default function App() {
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Paste the listing text here..."
+            placeholder="Paste a listing link, the listing text, or the landlord's messages..."
             rows={7}
           />
           <div className={`fb ${fbOpen ? "open" : ""}`}>
@@ -302,11 +362,31 @@ export default function App() {
             )}
           </div>
 
-          <button className="primary" onClick={check} disabled={loading || !supabase || text.trim().length < 20}>
-            {loading ? <span className="spinner" aria-label="Checking" /> : "Check this listing"}
+          <button className="primary" onClick={check} disabled={loading || !supabase || text.trim().length < 10}>
+            {loading ? (
+              <span className="loading">
+                <span className="spinner" aria-hidden="true" /> {/https?:\/\//.test(text) ? "Opening the link and checking..." : "Checking..."}
+              </span>
+            ) : (
+              "Check this listing"
+            )}
           </button>
           {error && <p className="notice error">{error}</p>}
         </section>
+
+        {thin && (
+          <section ref={resultRef} className="card thin">
+            <div className="head">
+              <div className="thin-icon" aria-hidden="true">?</div>
+              <div>
+                <div className="verdict">Not enough to score</div>
+                <div className="meta">We won't guess. A score needs real listing details.</div>
+              </div>
+            </div>
+            <p className="thin-msg">{thin.message}</p>
+            <Scanned sources={thin.sources} review={thin.review} />
+          </section>
+        )}
 
         {result && (
           <section ref={resultRef} className={`card ${result.verdict}`}>
@@ -321,6 +401,9 @@ export default function App() {
                 </div>
               </div>
             </div>
+            <p className="summary">{result.review.summary}</p>
+            <Scanned sources={result.sources} review={result.review} />
+            {result.signals.length > 0 && <h3>Why this score</h3>}
             {result.signals.length > 0 && (
               <ul className="signals">
                 {result.signals.map((s, i) => (
@@ -332,6 +415,7 @@ export default function App() {
                     <div className={s.points < 0 ? "bar good" : "bar"}>
                       <span style={{ width: `${(Math.abs(s.points) / MAX_POINTS) * 100}%` }} />
                     </div>
+                    {s.quote && <Quote text={s.quote} highlight={s.highlight} />}
                     <span className="detail">{s.detail}</span>
                   </li>
                 ))}

@@ -5,6 +5,33 @@ export interface Signal {
   label: string;
   points: number;
   detail: string;
+  quote?: string;
+  highlight?: string;
+}
+
+export interface Review {
+  summary: string;
+  found: { label: string; value: string }[];
+  missing: string[];
+}
+
+export interface Source {
+  kind: "text" | "link";
+  ok: boolean;
+  url?: string;
+  domain?: string;
+  title?: string;
+  chars?: number;
+  excerpt?: string;
+  reason?: string;
+  message?: string;
+}
+
+export interface Insufficient {
+  insufficient: true;
+  sources: Source[];
+  review: Review;
+  message: string;
 }
 
 export interface Analysis {
@@ -22,6 +49,8 @@ export interface Analysis {
   verdict: Verdict;
   signals: Signal[];
   next_steps: string[];
+  review: Review;
+  sources: Source[];
 }
 
 export type ContactKind = "email" | "phone" | "facebook";

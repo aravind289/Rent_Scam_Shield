@@ -166,3 +166,32 @@ footer { margin: 40px 0 48px; color: var(--muted); font-size: 0.8rem; line-heigh
 .secondary:disabled { opacity: 0.6; cursor: wait; }
 .reported { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgba(34, 160, 91, 0.12); color: var(--green); font-weight: 500; font-size: 0.92rem; }
 @media (min-width: 561px) { .how ol { grid-template-columns: repeat(2, 1fr); } }
+
+/* Summary + what we scanned */
+.summary { font-size: 1.02rem; font-weight: 500; line-height: 1.5; margin: 16px 0 0; }
+.scanned { margin-top: 16px; padding: 14px; border-radius: 14px; background: var(--bg); border: 1px solid var(--line); }
+.scanned h3 { margin: 0 0 10px; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.sources { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.sources li { display: flex; gap: 10px; align-items: flex-start; }
+.src-icon { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 0.75rem; font-weight: 700; color: #fff; background: var(--green); margin-top: 1px; }
+.sources li.fail .src-icon { background: var(--amber); }
+.sources li > div { min-width: 0; }
+.src-title { font-weight: 600; font-size: 0.92rem; overflow-wrap: anywhere; }
+.src-meta { font-weight: 400; color: var(--muted); font-size: 0.82rem; }
+.excerpt { margin: 4px 0 0; color: var(--muted); font-size: 0.85rem; line-height: 1.45; font-style: italic; overflow-wrap: anywhere; }
+.src-msg { margin: 4px 0 0; font-size: 0.88rem; line-height: 1.45; }
+.facts { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.facts div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; }
+.facts dt { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.facts dd { margin: 0; font-size: 0.88rem; font-weight: 500; }
+.missing { margin-top: 10px; font-size: 0.86rem; }
+.missing summary { cursor: pointer; color: var(--muted); }
+.missing ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); line-height: 1.45; }
+.signals blockquote { margin: 4px 0 6px; padding: 6px 10px; border-left: 3px solid var(--tone); background: var(--bg); border-radius: 0 8px 8px 0; font-size: 0.88rem; font-style: italic; line-height: 1.45; overflow-wrap: anywhere; }
+.loading { display: inline-flex; align-items: center; gap: 10px; }
+
+/* Not enough to score */
+.card.thin { --tone: var(--muted); }
+.thin-icon { width: 72px; height: 72px; flex: none; border-radius: 50%; border: 6px solid var(--line); display: grid; place-items: center; font-family: var(--display); font-size: 2rem; font-weight: 700; color: var(--muted); }
+.thin-msg { margin: 14px 0 0; line-height: 1.5; }
+.signals mark { background: rgba(229, 72, 61, 0.18); color: inherit; font-style: normal; font-weight: 600; padding: 0 2px; border-radius: 3px; }

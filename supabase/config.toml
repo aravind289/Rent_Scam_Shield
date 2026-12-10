@@ -1,0 +1,5 @@
+project_id = "rent-scam-shield"
+
+[functions.analyze-listing]
+# The demo is public. Turn this on and send a user JWT if you add login.
+verify_jwt = false

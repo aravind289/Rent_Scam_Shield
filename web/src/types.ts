@@ -8,11 +8,27 @@ export interface Signal {
 }
 
 export interface Analysis {
-  extracted: { address: string | null; price: number | null; neighborhood: string | null };
+  extracted: {
+    address: string | null;
+    price: number | null;
+    neighborhood: string | null;
+    emails: string[];
+    phones: string[];
+    facebook: string[];
+    agent_name: string | null;
+    license_number: string | null;
+  };
   score: number;
   verdict: Verdict;
   signals: Signal[];
   next_steps: string[];
+}
+
+export type ContactKind = "email" | "phone" | "facebook";
+
+export interface ProfileAnswers {
+  joined: "this_year" | "older" | "unknown";
+  ratings: "bad" | "none" | "good" | "unknown";
 }
 
 export interface Report {

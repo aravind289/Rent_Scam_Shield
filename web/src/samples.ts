@@ -17,6 +17,13 @@ No viewings right now. Pay the application fee with gift cards or Bitcoin to res
 Text 646-555-0188 or email lenox.rentals@yahoo.com`,
   },
   {
+    label: "Facebook ad, no address",
+    hint: "high_risk",
+    text: `Brand new 1BR near Prospect Park, $1,450/mo, heat and hot water included!! I'm Dorian Vexley, licensed real estate agent. Apartment is fully renovated, move in Jan 1st.
+Showings are booked up this week, so send the $500 application fee by Cash App and I'll lock it in for you before someone else takes it.
+Text 347-555-0199 or message me at facebook.com/dorian.vexley.homes`,
+  },
+  {
     label: "Looks legit",
     hint: "no_flags",
     text: `2BR apartment in Astoria, 31-10 30th Ave, $2,900/mo. Open house Saturday 11am-1pm, applications through our leasing office.

@@ -19,6 +19,10 @@ export interface Extracted {
   neighborhood: string | null;
   emails: string[];
   phones: string[];
+  facebook: string[]; // normalized profile ids, e.g. "daniel.homes" or "100087654321"
+  agent_name: string | null;
+  license_number: string | null;
+  claims_agent: boolean;
 }
 
 export interface KnownListing {
@@ -33,10 +37,31 @@ export interface Median {
   median_rent: number;
 }
 
+// NY Department of State license lookup, done by the caller (the engine stays offline)
+export interface LicenseLookup {
+  status: "number_match" | "number_other_name" | "number_not_found" | "name_match" | "name_ambiguous" | "name_not_found";
+  holder?: string;
+  type?: string;
+  business?: string;
+  expires?: string;
+  matches?: number;
+}
+
+// What the renter saw on the poster's Facebook profile
+export interface ProfileAnswers {
+  joined: "this_year" | "older" | "unknown";
+  ratings: "bad" | "none" | "good" | "unknown";
+}
+
 export interface Context {
   medians: Median[];
   known: KnownListing[];
+  license?: LicenseLookup | null;
+  reported?: { kind: ContactKind; count: number }[]; // community reports per contact, PII never included
+  profile?: ProfileAnswers | null;
 }
+
+export type ContactKind = "email" | "phone" | "facebook";
 
 export interface Analysis {
   extracted: Extracted;
@@ -63,6 +88,22 @@ export function normalizeAddress(a: string): string {
 }
 
 const last10 = (s: string) => s.replace(/\D/g, "").slice(-10);
+
+// Canonical form of a contact, used for hashing community reports
+export function normalizeContact(kind: ContactKind, value: string): string | null {
+  const v = value.trim().toLowerCase();
+  if (kind === "email") return /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(v) ? v : null;
+  if (kind === "phone") return last10(v).length === 10 ? last10(v) : null;
+  return /^[a-z0-9.]{5,50}$/.test(v) ? v : null;
+}
+
+const FB_RESERVED = new Set(["marketplace", "groups", "share", "profile.php", "events", "pages", "watch", "login"]);
+const NAME = "([A-Z][a-z]+(?:\\s+[A-Z]\\.?)?\\s+[A-Z][a-zA-Z'-]+)";
+const NAME_PATTERNS = [
+  new RegExp(`(?:my name is|this is|I am|I'm)\\s+${NAME}`),
+  new RegExp(`(?:[Aa]gent|[Bb]roker|[Rr]ealtor|[Ss]alesperson)[:,]?\\s+${NAME}`),
+  new RegExp(`^\\s*[-–—]\\s*${NAME}`, "m"),
+];
 
 // ---------- extraction (regex heuristics; swap for an LLM call later) ----------
 
@@ -91,6 +132,19 @@ export function extract(text: string, medians: Median[]): Extracted {
     ),
   ];
 
+  const facebook = [
+    ...new Set(
+      [...text.matchAll(/(?:facebook|fb)\.com\/(?:profile\.php\?id=(\d{5,})|([A-Za-z0-9.]{5,50}))/gi)]
+        .map((m) => (m[1] ?? m[2]).toLowerCase().replace(/\.$/, ""))
+        .filter((id) => !FB_RESERVED.has(id)),
+    ),
+  ];
+
+  const agent_name = NAME_PATTERNS.map((re) => text.match(re)?.[1]).find(Boolean) ?? null;
+  const licMatch = text.match(/\blic(?:ense|\.)?\s*(?:#|no\.?|number)?\s*:?\s*([0-9A-Z]{8,12})\b/i);
+  const license_number = licMatch && /\d{6}/.test(licMatch[1]) ? licMatch[1].toUpperCase() : null;
+  const claims_agent = /\b(licensed|real estate|realtor|broker|agent|realty|salesperson)\b/i.test(text);
+
   return {
     address,
     address_norm: address ? normalizeAddress(address) : null,
@@ -99,6 +153,10 @@ export function extract(text: string, medians: Median[]): Extracted {
     neighborhood,
     emails,
     phones,
+    facebook,
+    agent_name,
+    license_number,
+    claims_agent,
   };
 }
 
@@ -168,6 +226,52 @@ export function analyze(text: string, ctx: Context): Analysis {
     add("free_email_agency", "Agency claim with a free email address", 8, "Real brokerages usually use a company domain.");
   }
 
+  // NY license check (only meaningful when the poster claims to be an agent or gives a license number)
+  const lic = ctx.license;
+  if (lic) {
+    const who = [lic.holder, lic.type?.toLowerCase(), lic.business && `at ${lic.business}`].filter(Boolean).join(", ");
+    const caveat = lic.business
+      ? ` Scammers borrow real agents' names, so call ${lic.business} at a number you look up yourself.`
+      : "";
+    if (lic.status === "number_match") {
+      add("license_ok", "License checks out", -10, `NY Department of State lists ${who}.${caveat}`);
+    } else if (lic.status === "number_other_name") {
+      add("license_mismatch", "License number belongs to someone else", 30, `That license is registered to ${who}, not the name in this listing.`);
+    } else if (lic.status === "number_not_found") {
+      add("license_unknown", "License number not found", 20, "No active New York license has this number.");
+    } else if (lic.status === "name_match") {
+      add("license_name_ok", "An agent with this name is licensed", -5, `NY Department of State lists ${who}. Ask for their license number to be sure it's the same person.${caveat}`);
+    } else if (lic.status === "name_ambiguous") {
+      add("license_name_common", "Several licensed agents share this name", 0, `${lic.matches} active licensees match. Ask for the license number and check it.`);
+    } else if (lic.status === "name_not_found") {
+      add("license_missing", "Claims to be an agent, but no NY license found", 20, `No active license is registered to ${ex.agent_name}. Agents must be licensed to rent out someone else's apartment.`);
+    }
+  }
+
+  // Community reports of these contact details
+  const reported = (ctx.reported ?? []).filter((r) => r.count > 0);
+  if (reported.length) {
+    const top = Math.max(...reported.map((r) => r.count));
+    const what = [...new Set(reported.map((r) => (r.kind === "facebook" ? "Facebook profile" : r.kind === "phone" ? "phone number" : "email")))].join(" and ");
+    add(
+      "community_reported", `Reported as a scam by ${top} ${top === 1 ? "person" : "people"}`, top >= 2 ? 30 : 15,
+      `This ${what} was reported by other Rent Scam Shield users. Reports are unverified, but take them seriously.`,
+    );
+  }
+
+  // What the renter saw on the poster's Facebook profile
+  const prof = ctx.profile;
+  if (prof?.joined === "this_year") {
+    add("fb_new_profile", "Brand-new Facebook profile", 12, "Scammers make fresh profiles after old ones get reported and blocked.");
+  }
+  if (prof?.ratings === "bad") {
+    add("fb_bad_ratings", "Bad seller ratings or warnings", 20, "Other buyers have already flagged this profile.");
+  } else if (prof?.ratings === "none") {
+    add("fb_no_ratings", "No seller ratings", 5, "No track record on Marketplace. Not proof of anything, but nothing to vouch for them either.");
+  } else if (prof?.ratings === "good") {
+    add("fb_good_ratings", "Good seller ratings", -5, "A track record helps, but accounts can be bought or hijacked.");
+  }
+
   const raw = signals.reduce((s, x) => s + x.points, 0);
   const score = Math.max(0, Math.min(100, raw));
   const verdict: Verdict = score >= 55 ? "high_risk" : score >= 25 ? "caution" : "no_flags";
@@ -176,13 +280,17 @@ export function analyze(text: string, ctx: Context): Analysis {
     verdict === "high_risk"
       ? [
           "Do not send any money or personal documents.",
-          "Search the address on StreetEasy/Zillow and compare the contact details.",
-          "Report the listing to the platform and at ReportFraud.ftc.gov.",
+          ex.address
+            ? "Search the address on StreetEasy/Zillow and compare the contact details."
+            : "Search the phone number and the listing photos on Google to see where else they appear.",
+          "Report the contact below, to the platform, and at ReportFraud.ftc.gov.",
         ]
       : verdict === "caution"
         ? [
             "Insist on an in-person or live-video viewing before paying anything.",
-            "Verify the broker's license with the NY Department of State.",
+            ex.license_number || ex.agent_name
+              ? "Call the agent's brokerage at a number you find yourself, not the one in the listing."
+              : "Ask for the agent's full name and NY license number, then check it here.",
             "Compare this listing's contact details with other listings for the address.",
           ]
         : [

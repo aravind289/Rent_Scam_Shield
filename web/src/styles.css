@@ -141,3 +141,28 @@ footer { margin: 40px 0 48px; color: var(--muted); font-size: 0.8rem; line-heigh
 @media (prefers-reduced-motion: reduce) {
   *, *::before { animation: none !important; transition: none !important; }
 }
+
+/* Facebook profile questions */
+.fb { margin-top: 10px; border: 1px dashed var(--line); border-radius: 12px; }
+.fb.open { border-style: solid; }
+.fb-toggle { width: 100%; text-align: left; background: none; border: 0; padding: 10px 12px; font: inherit; font-size: 0.9rem; color: var(--muted); cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.fb-toggle:hover { color: var(--ink); }
+.fb-plus { width: 20px; height: 20px; border-radius: 6px; background: #1877f2; color: #fff; display: grid; place-items: center; font-weight: 700; flex: none; }
+.fb-body { padding: 0 12px 12px; display: grid; gap: 12px; }
+.question > span { display: block; font-size: 0.88rem; font-weight: 500; margin-bottom: 6px; }
+.segmented { display: flex; flex-wrap: wrap; gap: 6px; }
+.segmented button { border: 1px solid var(--line); background: var(--bg); color: var(--ink); padding: 6px 12px; border-radius: 999px; font: inherit; font-size: 0.85rem; cursor: pointer; }
+.segmented button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.fineprint { color: var(--muted); font-size: 0.78rem; margin: 8px 0 0; line-height: 1.4; }
+
+/* Report contacts */
+.report { margin-top: 20px; padding: 16px; border-radius: 14px; background: var(--bg); border: 1px solid var(--line); }
+.report h3 { margin-top: 0; }
+.contacts { list-style: none; padding: 0; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.contacts li { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 0.88rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.contacts .kind { font-family: Inter, system-ui, sans-serif; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-right: 6px; }
+.secondary { width: 100%; height: 44px; border-radius: 10px; border: 1.5px solid var(--red); background: transparent; color: var(--red); font: inherit; font-weight: 600; cursor: pointer; }
+.secondary:hover:not(:disabled) { background: var(--red); color: #fff; }
+.secondary:disabled { opacity: 0.6; cursor: wait; }
+.reported { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgba(34, 160, 91, 0.12); color: var(--green); font-weight: 500; font-size: 0.92rem; }
+@media (min-width: 561px) { .how ol { grid-template-columns: repeat(2, 1fr); } }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "./supabase";
 import { SAMPLES } from "./samples";
-import type { Analysis, Report, Verdict } from "./types";
+import type { Analysis, ContactKind, ProfileAnswers, Report, Verdict } from "./types";
 
 const VERDICT_LABEL: Record<Verdict, string> = {
   high_risk: "High risk",
@@ -21,7 +21,28 @@ const SIGNAL_TAG: Record<string, string> = {
   known_match: "Matches known",
   no_address: "No address",
   free_email_agency: "Free email",
+  license_missing: "No license",
+  license_mismatch: "Someone else's license",
+  license_unknown: "Bad license #",
+  community_reported: "Reported before",
+  fb_new_profile: "New profile",
+  fb_bad_ratings: "Bad ratings",
+  fb_no_ratings: "No ratings",
 };
+
+const JOINED_OPTIONS: [ProfileAnswers["joined"], string][] = [
+  ["this_year", "This year"],
+  ["older", "Before this year"],
+  ["unknown", "Not sure"],
+];
+const RATING_OPTIONS: [ProfileAnswers["ratings"], string][] = [
+  ["bad", "Bad or warnings"],
+  ["none", "No ratings"],
+  ["good", "Mostly good"],
+  ["unknown", "Not sure"],
+];
+
+const CONTACT_LABEL: Record<ContactKind, string> = { email: "Email", phone: "Phone", facebook: "Facebook" };
 
 const MAX_POINTS = 40;
 
@@ -31,6 +52,82 @@ function timeAgo(iso: string) {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
+}
+
+function Segmented<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: [T, string][];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="question">
+      <span>{label}</span>
+      <div className="segmented" role="radiogroup" aria-label={label}>
+        {options.map(([v, text]) => (
+          <button key={v} role="radio" aria-checked={value === v} className={value === v ? "on" : ""} onClick={() => onChange(v)}>
+            {text}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Lets the renter flag the listing's contacts so the next person gets warned
+function ReportContacts({ result }: { result: Analysis }) {
+  const contacts: { kind: ContactKind; value: string }[] = [
+    ...result.extracted.phones.map((value) => ({ kind: "phone" as const, value })),
+    ...result.extracted.emails.map((value) => ({ kind: "email" as const, value })),
+    ...result.extracted.facebook.map((value) => ({ kind: "facebook" as const, value })),
+  ].slice(0, 5);
+  const [state, setState] = useState<"idle" | "sending" | "done" | "error">("idle");
+  const [count, setCount] = useState(0);
+  if (contacts.length === 0 || !supabase) return null;
+
+  async function report() {
+    setState("sending");
+    const { data, error } = await supabase!.functions.invoke("report-contact", { body: { contacts } });
+    if (error) return setState("error");
+    setCount(Math.max(...(data.reported as { count: number }[]).map((r) => r.count)));
+    setState("done");
+  }
+
+  const pretty = (c: { kind: ContactKind; value: string }) =>
+    c.kind === "phone" ? c.value.replace(/(\d{3})(\d{3})(\d{4})/, "($1) $2-$3") : c.kind === "facebook" ? `fb.com/${c.value}` : c.value;
+
+  return (
+    <div className="report">
+      <h3>Think it's a scam? Warn the next renter</h3>
+      <ul className="contacts">
+        {contacts.map((c) => (
+          <li key={c.kind + c.value}>
+            <span className="kind">{CONTACT_LABEL[c.kind]}</span>
+            {pretty(c)}
+          </li>
+        ))}
+      </ul>
+      {state === "done" ? (
+        <p className="reported">
+          Reported. {count === 1 ? "You're the first to flag these." : `${count} people have now flagged these.`} Anyone who checks
+          them will see a warning.
+        </p>
+      ) : (
+        <button className="secondary" onClick={report} disabled={state === "sending"}>
+          {state === "sending" ? "Reporting..." : "Report these contacts"}
+        </button>
+      )}
+      {state === "error" && <p className="notice error">Couldn't save the report. Try again.</p>}
+      <p className="fineprint">
+        Only report if you believe it's a scam. We store a scrambled fingerprint of each contact, never the contact itself.
+      </p>
+    </div>
+  );
 }
 
 function ShieldIcon({ size = 28 }: { size?: number }) {
@@ -80,6 +177,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feed, setFeed] = useState<Report[]>([]);
+  const [fbOpen, setFbOpen] = useState(false);
+  const [profile, setProfile] = useState<ProfileAnswers>({ joined: "unknown", ratings: "unknown" });
   const [, setNow] = useState(0);
   const resultRef = useRef<HTMLElement>(null);
 
@@ -116,7 +215,8 @@ export default function App() {
     setLoading(true);
     setError(null);
     setResult(null);
-    const { data, error } = await supabase.functions.invoke("analyze-listing", { body: { text } });
+    const body = fbOpen ? { text, profile } : { text };
+    const { data, error } = await supabase.functions.invoke("analyze-listing", { body });
     setLoading(false);
     if (error) return setError(error.message);
     setResult(data as Analysis);
@@ -179,6 +279,29 @@ export default function App() {
             placeholder="Paste the listing text here..."
             rows={7}
           />
+          <div className={`fb ${fbOpen ? "open" : ""}`}>
+            <button className="fb-toggle" onClick={() => setFbOpen((o) => !o)} aria-expanded={fbOpen}>
+              <span className="fb-plus">{fbOpen ? "−" : "+"}</span> Found it on Facebook? Tell us about the poster's profile
+            </button>
+            {fbOpen && (
+              <div className="fb-body">
+                <Segmented
+                  label="When did they join Facebook?"
+                  options={JOINED_OPTIONS}
+                  value={profile.joined}
+                  onChange={(joined) => setProfile((p) => ({ ...p, joined }))}
+                />
+                <Segmented
+                  label="Their Marketplace seller ratings"
+                  options={RATING_OPTIONS}
+                  value={profile.ratings}
+                  onChange={(ratings) => setProfile((p) => ({ ...p, ratings }))}
+                />
+                <p className="fineprint">Open their profile: "Joined Facebook in…" and seller ratings are shown near the top.</p>
+              </div>
+            )}
+          </div>
+
           <button className="primary" onClick={check} disabled={loading || !supabase || text.trim().length < 20}>
             {loading ? <span className="spinner" aria-label="Checking" /> : "Check this listing"}
           </button>
@@ -220,6 +343,7 @@ export default function App() {
                 <li key={n}>{n}</li>
               ))}
             </ul>
+            {result.verdict !== "no_flags" && <ReportContacts key={result.score + text} result={result} />}
           </section>
         )}
 
@@ -237,6 +361,10 @@ export default function App() {
             <li>
               <strong>Cross-checks the facts</strong>
               <span>Rent vs. the neighborhood median, and whether the address is already listed with someone else.</span>
+            </li>
+            <li>
+              <strong>Checks the person</strong>
+              <span>Looks up "agents" in New York's license records and checks if other renters reported the phone, email or profile.</span>
             </li>
           </ol>
         </section>

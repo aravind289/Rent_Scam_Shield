@@ -15,7 +15,11 @@ web (Vite + React)  ->  Edge Function analyze-listing  ->  scoring engine (pure 
         +---- Realtime <---- reports (anonymous: neighborhood, score, verdict, signal ids)
 ```
 - **Scoring engine** (`supabase/functions/_shared/analyze.ts`): regex extraction, then signals (risky payment, "landlord is away", no viewing, pressure, price vs. median, address already listed with a different contact, free email claiming to be an agency). The score is capped at 0 to 100.
-- **Privacy:** the `reports` table stores only the neighborhood, score, verdict and signal ids. It never stores the listing text or contact details.
+- **Checks the person, not just the listing** (useful for Facebook ads with no address):
+  - **NY license lookup** (`_shared/license.ts`): if the poster claims to be an agent, their name or license number is checked against the NY Department of State's open data (`data.ny.gov`, dataset `yg7h-zjbf`, no key needed). No license, or a license belonging to someone else, is a red flag.
+  - **Community reports** (`report-contact` function): renters can flag a listing's phone, email or Facebook profile. Later checks of the same contact show "reported by N people". One report per contact per IP.
+  - **Facebook profile questions:** the renter says when the poster joined Facebook and what their seller ratings look like. Facebook has no API for this, so the renter reads it off the profile.
+- **Privacy:** the `reports` table stores only the neighborhood, score, verdict and signal ids. Contact reports store only an HMAC of the contact and of the reporter's IP, keyed with a server secret (`CONTACT_PEPPER`), so the table can't be reversed into phone numbers. Neither table stores the listing text or raw contact details.
 - **Supabase features used:** Edge Functions, Postgres + RLS, Realtime. Auth and Storage are next, for photo checks.
 
 ## Try the engine without Supabase
@@ -32,7 +36,8 @@ npm run analyze -- samples/fake-cloned-williamsburg.txt
    supabase link --project-ref YOUR_REF
    supabase db push                              # runs migrations
    # paste supabase/seed.sql into the SQL editor (or: psql "$DB_URL" -f supabase/seed.sql)
-   supabase functions deploy analyze-listing --no-verify-jwt
+   supabase secrets set CONTACT_PEPPER=$(openssl rand -hex 32)
+   supabase functions deploy analyze-listing report-contact --no-verify-jwt
    ```
 3. Run the web app:
    ```bash
@@ -48,7 +53,6 @@ npm run analyze -- samples/fake-cloned-williamsburg.txt
 
 ## Roadmap
 - [ ] Photo reuse: perceptual-hash uploaded photos (Storage) and match against known listings
-- [ ] NY Department of State broker license lookup
 - [ ] LLM extraction for messy text and screenshots (keep the heuristics as a fallback)
 - [ ] pgvector similarity against known scam scripts
 - [ ] Real listing and rent data instead of the seeded demo rows

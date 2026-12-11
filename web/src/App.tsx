@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { FunctionsHttpError } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 import { SAMPLES } from "./samples";
 import type { Analysis, ContactKind, Insufficient, ProfileAnswers, Report, Review, Source, Verdict } from "./types";
@@ -228,6 +229,20 @@ function Quote({ text, highlight }: { text: string; highlight?: string }) {
   );
 }
 
+// supabase-js reports any non-2xx as a generic error; our functions put a readable message in the JSON body
+async function errorMessage(error: unknown): Promise<string> {
+  if (error instanceof FunctionsHttpError) {
+    try {
+      const body = await error.context.json();
+      if (typeof body?.error === "string") return body.error;
+    } catch {
+      // not JSON; fall through
+    }
+    return `Something went wrong (HTTP ${error.context.status}). Try again in a moment.`;
+  }
+  return "Couldn't reach the checker. Check your connection and try again.";
+}
+
 function ShieldIcon({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
@@ -359,7 +374,7 @@ export default function App() {
     const body = { text, ...(images.length ? { images } : {}), ...(fbOpen ? { profile } : {}) };
     const { data, error } = await supabase.functions.invoke("analyze-listing", { body });
     setLoading(false);
-    if (error) return setError(error.message);
+    if (error) return setError(await errorMessage(error));
     if ((data as Insufficient).insufficient) return setThin(data as Insufficient);
     setResult(data as Analysis);
   }

@@ -61,6 +61,7 @@ export interface Context {
   license?: LicenseLookup | null;
   reported?: { kind: ContactKind; count: number }[]; // community reports per contact, PII never included
   profile?: ProfileAnswers | null;
+  screenshots?: { watermarks: string[]; notes: string[] } | null; // visual facts read from uploaded screenshots
 }
 
 export type ContactKind = "email" | "phone" | "facebook";
@@ -153,7 +154,9 @@ export function extract(text: string, medians: Median[]): Extracted {
   const agent_name = NAME_PATTERNS.map((re) => text.match(re)?.[1]).find(Boolean) ?? null;
   const licMatch = text.match(/\blic(?:ense|\.)?\s*(?:#|no\.?|number)?\s*:?\s*([0-9A-Z]{8,12})\b/i);
   const license_number = licMatch && /\d{6}/.test(licMatch[1]) ? licMatch[1].toUpperCase() : null;
-  const claims_agent = /\b(licensed|real estate|realtor|broker|agent|realty|salesperson)\b/i.test(text);
+  // Ignore emails and links: "leasing@example-realty.com" isn't someone claiming to be an agent
+  const prose = text.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, " ").replace(/https?:\/\/\S+/g, " ");
+  const claims_agent = /\b(licensed|real estate|realtor|broker|agent|realty|salesperson)\b/i.test(prose);
 
   return {
     address,
@@ -286,6 +289,15 @@ export function analyze(text: string, ctx: Context): Analysis {
     add("fb_good_ratings", "Good seller ratings", -5, "A track record helps, but accounts can be bought or hijacked.");
   }
 
+  // Another site's watermark on the photos: the classic sign of a copied listing
+  const marks = (ctx.screenshots?.watermarks ?? []).filter(Boolean);
+  if (marks.length) {
+    add(
+      "photo_watermark", "Photos carry another site's watermark", 15,
+      `The photos show a ${listJoin(marks)} watermark. Scammers copy photos from real listings; find the original and contact that lister.`,
+    );
+  }
+
   const raw = signals.reduce((s, x) => s + x.points, 0);
   const score = Math.max(0, Math.min(100, raw));
   const verdict: Verdict = score >= 55 ? "high_risk" : score >= 25 ? "caution" : "no_flags";
@@ -344,6 +356,7 @@ const PHRASE: Record<string, string> = {
   fb_new_profile: "the Facebook profile is brand new",
   fb_bad_ratings: "the poster has bad seller ratings",
   fb_no_ratings: "the poster has no seller ratings",
+  photo_watermark: "the photos are watermarked by another site",
 };
 
 const listJoin = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
@@ -360,6 +373,7 @@ export function review(ex: Extracted, signals: Signal[], ctx: Context): Review {
     ex.facebook.length && "Facebook profile",
   ].filter(Boolean) as string[];
   if (contacts.length) found.push({ label: "Contact", value: contacts.join(", ") });
+  for (const note of (ctx.screenshots?.notes ?? []).slice(0, 3)) found.push({ label: "Seen in screenshot", value: note });
   if (ex.agent_name || ex.license_number) {
     found.push({ label: "Agent", value: [ex.agent_name, ex.license_number && `license #${ex.license_number}`].filter(Boolean).join(", ") });
   }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { supabase } from "./supabase";
 import { SAMPLES } from "./samples";
 import type { Analysis, ContactKind, Insufficient, ProfileAnswers, Report, Review, Source, Verdict } from "./types";
@@ -41,6 +41,35 @@ const RATING_OPTIONS: [ProfileAnswers["ratings"], string][] = [
   ["good", "Mostly good"],
   ["unknown", "Not sure"],
 ];
+
+const MAX_SHOTS = 4;
+
+interface Shot {
+  id: string;
+  url: string; // object URL for the thumbnail
+  media_type: "image/jpeg";
+  data: string; // base64
+}
+
+// Downscale to at most 1568px on the long edge and re-encode as JPEG: smaller uploads, cheaper reads, same legibility
+async function toShot(file: File): Promise<Shot> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1568 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("encode failed"))), "image/jpeg", 0.85),
+  );
+  const data = await new Promise<string>((resolve) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1]);
+    r.readAsDataURL(blob);
+  });
+  return { id: crypto.randomUUID(), url: URL.createObjectURL(blob), media_type: "image/jpeg", data };
+}
 
 const CONTACT_LABEL: Record<ContactKind, string> = { email: "Email", phone: "Phone", facebook: "Facebook" };
 
@@ -141,8 +170,20 @@ function Scanned({ sources, review }: { sources: Source[]; review: Review }) {
             <span className="src-icon" aria-hidden="true">{s.ok ? "✓" : "✕"}</span>
             <div>
               <div className="src-title">
-                {s.kind === "text" ? "Text you pasted" : s.ok ? s.title || s.domain : `Couldn't open ${s.domain}`}
-                {s.ok && s.chars ? <span className="src-meta"> · {s.kind === "link" ? `${s.domain} · ` : ""}{s.chars.toLocaleString()} characters read</span> : null}
+                {s.kind === "text"
+                  ? "Text you pasted"
+                  : s.kind === "image"
+                    ? s.title
+                    : s.ok
+                      ? s.title || s.domain
+                      : `Couldn't open ${s.domain}`}
+                {s.ok && s.chars ? (
+                  <span className="src-meta">
+                    {" "}
+                    · {s.kind === "link" ? `${s.domain} · ` : ""}
+                    {s.chars.toLocaleString()} characters {s.kind === "image" ? "transcribed" : "read"}
+                  </span>
+                ) : null}
               </div>
               {s.ok && s.excerpt && <p className="excerpt">“{s.excerpt}”</p>}
               {!s.ok && s.message && <p className="src-msg">{s.message}</p>}
@@ -236,6 +277,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [feed, setFeed] = useState<Report[]>([]);
   const [fbOpen, setFbOpen] = useState(false);
+  const [shots, setShots] = useState<Shot[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const [profile, setProfile] = useState<ProfileAnswers>({ joined: "unknown", ratings: "unknown" });
   const [, setNow] = useState(0);
   const resultRef = useRef<HTMLElement>(null);
@@ -268,13 +312,51 @@ export default function App() {
     if (result || thin) resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [result, thin]);
 
+  async function addFiles(files: File[]) {
+    const imgs = files.filter((f) => f.type.startsWith("image/"));
+    if (!imgs.length) return;
+    const room = MAX_SHOTS - shots.length;
+    if (room <= 0) return setError(`Up to ${MAX_SHOTS} screenshots per check.`);
+    setError(null);
+    try {
+      const added = await Promise.all(imgs.slice(0, room).map(toShot));
+      setShots((s) => [...s, ...added]);
+      if (imgs.length > room) setError(`Only the first ${MAX_SHOTS} screenshots were added.`);
+    } catch {
+      setError("Couldn't read that image. Try a PNG or JPEG screenshot.");
+    }
+  }
+
+  function removeShot(id: string) {
+    setShots((s) => {
+      const gone = s.find((x) => x.id === id);
+      if (gone) URL.revokeObjectURL(gone.url);
+      return s.filter((x) => x.id !== id);
+    });
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    const files = [...e.clipboardData.files];
+    if (files.some((f) => f.type.startsWith("image/"))) {
+      e.preventDefault();
+      addFiles(files);
+    }
+  }
+
+  function onDrop(e: DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    addFiles([...e.dataTransfer.files]);
+  }
+
   async function check() {
     if (!supabase) return;
     setLoading(true);
     setError(null);
     setResult(null);
     setThin(null);
-    const body = fbOpen ? { text, profile } : { text };
+    const images = shots.map(({ media_type, data }) => ({ media_type, data }));
+    const body = { text, ...(images.length ? { images } : {}), ...(fbOpen ? { profile } : {}) };
     const { data, error } = await supabase.functions.invoke("analyze-listing", { body });
     setLoading(false);
     if (error) return setError(error.message);
@@ -315,7 +397,17 @@ export default function App() {
       </header>
 
       <main className="wrap">
-        <section className="checker">
+        <section
+          className={`checker ${dragging ? "dragging" : ""}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setDragging(false);
+          }}
+          onDrop={onDrop}
+        >
           {!supabase && (
             <p className="notice">
               Supabase isn't configured. Copy <code>web/.env.example</code> to <code>web/.env</code> and fill in your project
@@ -326,7 +418,15 @@ export default function App() {
           <div className="samples">
             <span className="samples-label">Try one:</span>
             {SAMPLES.map((s) => (
-              <button key={s.label} className="chip" onClick={() => setText(s.text)}>
+              <button
+                key={s.label}
+                className="chip"
+                onClick={() => {
+                  setText(s.text);
+                  shots.forEach((x) => URL.revokeObjectURL(x.url));
+                  setShots([]);
+                }}
+              >
                 <span className={`dot ${s.hint}`} />
                 {s.label}
               </button>
@@ -336,9 +436,42 @@ export default function App() {
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Paste a listing link, the listing text, or the landlord's messages..."
-            rows={7}
+            onPaste={onPaste}
+            placeholder="Paste a listing link, the listing text, or the landlord's messages... or paste a screenshot"
+            rows={6}
           />
+
+          <div className="shots">
+            {shots.map((s, i) => (
+              <figure key={s.id} className="shot">
+                <img src={s.url} alt={`Screenshot ${i + 1}`} />
+                <button className="shot-x" onClick={() => removeShot(s.id)} aria-label={`Remove screenshot ${i + 1}`}>
+                  ×
+                </button>
+              </figure>
+            ))}
+            {shots.length < MAX_SHOTS && (
+              <button className="add-shot" onClick={() => fileRef.current?.click()}>
+                <span aria-hidden="true">＋</span>
+                {shots.length ? "Add another" : "Upload screenshot"}
+              </button>
+            )}
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(e) => {
+                addFiles([...(e.target.files ?? [])]);
+                e.target.value = "";
+              }}
+            />
+          </div>
+          <p className="hint">
+            Links work for Craigslist and most small sites. For <strong>Facebook, Zillow or StreetEasy</strong>, upload a
+            screenshot of the listing (and the seller's messages). Screenshots are read once and not stored.
+          </p>
           <div className={`fb ${fbOpen ? "open" : ""}`}>
             <button className="fb-toggle" onClick={() => setFbOpen((o) => !o)} aria-expanded={fbOpen}>
               <span className="fb-plus">{fbOpen ? "−" : "+"}</span> Found it on Facebook? Tell us about the poster's profile
@@ -362,10 +495,14 @@ export default function App() {
             )}
           </div>
 
-          <button className="primary" onClick={check} disabled={loading || !supabase || text.trim().length < 10}>
+          <button className="primary" onClick={check} disabled={loading || !supabase || (text.trim().length < 10 && shots.length === 0)}>
             {loading ? (
               <span className="loading">
-                <span className="spinner" aria-hidden="true" /> {/https?:\/\//.test(text) ? "Opening the link and checking..." : "Checking..."}
+                <span className="spinner" aria-hidden="true" /> {shots.length
+                  ? "Reading your screenshots..."
+                  : /https?:\/\//.test(text)
+                    ? "Opening the link and checking..."
+                    : "Checking..."}
               </span>
             ) : (
               "Check this listing"

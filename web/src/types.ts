@@ -16,7 +16,7 @@ export interface Review {
 }
 
 export interface Source {
-  kind: "text" | "link";
+  kind: "text" | "link" | "image";
   ok: boolean;
   url?: string;
   domain?: string;

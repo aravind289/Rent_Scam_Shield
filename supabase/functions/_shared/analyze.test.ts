@@ -123,3 +123,20 @@ test("license lookup maps state API rows to a result", async () => {
   const down = (async () => new Response("err", { status: 503 })) as typeof fetch;
   assert.equal(await lookupLicense(base, down), null);
 });
+
+test("an agency email address alone isn't a claim to be an agent", () => {
+  assert.equal(extract(sample("real-astoria.txt"), []).claims_agent, false);
+  const r = analyze(sample("real-astoria.txt"), demoContext);
+  assert.ok(!r.review.missing.some((m) => /Mentions an agent/.test(m)));
+  assert.equal(extract("Licensed agent, call me", []).claims_agent, true);
+});
+
+test("screenshot watermarks and notes show up in the result", () => {
+  const text = "1BR in Harlem, 456 Lenox Ave, $1,200/mo. Text 646-555-0188";
+  const r = analyze(text, { ...demoContext, screenshots: { watermarks: ["StreetEasy"], notes: ["Photos show a doorman lobby"] } });
+  const wm = r.signals.find((s) => s.id === "photo_watermark")!;
+  assert.equal(wm.points, 15);
+  assert.match(wm.detail, /StreetEasy watermark/);
+  assert.ok(r.review.found.some((f) => f.label === "Seen in screenshot" && /doorman/.test(f.value)));
+  assert.ok(!analyze(text, { ...demoContext, screenshots: { watermarks: [], notes: [] } }).signals.some((s) => s.id === "photo_watermark"));
+});
